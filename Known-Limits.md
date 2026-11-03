@@ -15,20 +15,26 @@ What k3sec does **not** see yet, and how it shows up.
 
 ## Inventory
 
-- **Binaries no package owns.** The official `httpd` and `redis` images build
-  the server from source into `/usr/local`: their own CVEs are not matched, only
-  those of the libraries they load (lab: httpd 8 loaded packages, none of them
-  `httpd`). Go binaries are the exception, through their build info.
-- **Java archives without Maven metadata.** Jars are identified by their
-  `pom.properties`; a hand-built jar (Tomcat's `catalina.jar`) is not.
-- **Python without a lockfile.** Packages installed by `pip` into
-  `site-packages` are not inventoried (lab: `python:3.12-slim` shows 0 language
-  deps). Only `requirements.txt` `==` pins and `poetry.lock`.
-- **Bounded lockfile search.** Usual app dirs only, depth 6, 50 000 entries,
-  32 MiB per lockfile, 512 Go binaries and Java archives. `node_modules` is read through its
-  hidden lockfile only.
+- **Binaries no package owns.** Runtimes built from source are recognized by
+  their version string (Python, Node.js, PHP, Ruby, Perl, httpd, Redis), the
+  JDK by its `release` file and the Go toolchain by its `VERSION`, at the paths
+  the official images use (`/usr/local`, `/opt/java/openjdk`). Elsewhere, or
+  for other software built from source, only the libraries it loads are seen.
+  Go binaries are the exception, through their build info.
+- **Java archives without Maven metadata.** A jar with no `pom.properties` is
+  named from its file and manifest; its CVEs are matched only when its group
+  is known (a short built-in list), never guessed. Tomcat's `catalina.jar`
+  and the Elastic APM agent's internal plugins stay unmatched.
+- **Python outside the walked roots.** Distributions are read from their
+  `dist-info` / `egg-info` under the usual roots (`/usr/local/lib`, `/opt`,
+  `/home`…); a virtualenv elsewhere is missed. Pure-Python code is never
+  "loaded" (imports are not mapped): only distributions with a mapped C
+  extension are.
+- **Bounded lockfile search.** Usual app dirs and the processes' working directories, depth 6, 200 000 entries,
+  32 MiB per lockfile, 2 048 binaries (Go, Rust) and Java archives. `node_modules` is read through its
+  hidden lockfile, else module by module (20 000 at most).
 - **rpm**: `rpmdb.sqlite` (EL9+, Fedora, Hummingbird) and the Berkeley DB
-  `Packages` (EL7 / EL8), only with `--features rpm`. NDB (SUSE) is not read. Go build info: Go ≥ 1.18.
+  `Packages` (EL7 / EL8) and NDB `Packages.db` (openSUSE / SLES), only with `--features rpm`. Go build info: Go ≥ 1.18.
 - **One root per image.** An image is inventoried from one of its containers;
   runtime changes in the other containers of the same digest are not seen.
 - **Node-local.** Only containers with a process on this host: one k3sec per
@@ -37,16 +43,21 @@ What k3sec does **not** see yet, and how it shows up.
 ## Matching
 
 - **Distros**: Debian, Ubuntu, Alpine, Rocky, Alma, RHEL / UBI, Hummingbird
-  and Wolfi (Chainguard's public images) are matched (Red Hat streams from the image's `CPE_NAME`; RHEL
+  Wolfi (Chainguard's public images), openSUSE Leap and Tumbleweed are matched
+  (SLES has no feed) (Red Hat streams from the image's `CPE_NAME`; RHEL
   8/9 ask both `baseos` and `appstream`). Oracle Linux has no feed of its own
   and is matched against RHEL advisories, with a warning. Others are
   inventoried with a warning and their OS packages not matched.
 - **Red Hat: fixed CVEs only.** The Red Hat feed holds errata (RHSA/RHBA), so
   a CVE Red Hat has not fixed yet (`not-fixed`, `wont-fix` in its VEX) is not
   reported: a patched `ubi9-minimal` shows 0 where grype lists 212 unfixed.
-- **Source-package noise.** Distro advisories are filed per source package: a
-  dormant `linux-libc-dev` (kernel headers) carries every Debian kernel CVE
-  (httpd: 9492 vulns, 104 loaded). `--only-loaded` cuts it.
+- **Kernel headers are not matched.** `linux-libc-dev`, `linux-headers` and
+  `kernel-headers` describe the kernel an image was built against, not the
+  one running (the node's, `--match-kernel`); matched, they carried every
+  kernel CVE (golang:1.23: 7 126 findings, 1 075 without them). They stay in
+  the inventory and the SBOM, counted as unmatched.
+- **Source-package noise.** Distro advisories are filed per source package:
+  one dormant source can still bring many CVEs. `--only-loaded` cuts it.
 - **Enrichment budget.** A CVSS v3 vector in the advisory is scored locally
   (most Debian, Red Hat and GHSA records carry one). Per-CVE lookups (CVSS for
   the rest, EU KEV) are capped at 800 per run, loaded code first; beyond, the
@@ -69,11 +80,10 @@ What k3sec does **not** see yet, and how it shows up.
   scanned as its interpreter (`/bin/busybox`), not as the script's text.
 - **Nodes inside containers (k3d, kind, k3s in Docker).** The node's PID
   namespace is not the kernel's, so the PIDs eBPF reports don't exist in the
-  node's `/proc`. Events still reach their pod (through the cgroup id), and
-  since 1.5.2 YARA on exec and the exec → loaded promotion reach the binary
-  through another process of the container. YARA on `file_write` still reads
-  the writer's `/proc/<pid>/root` and sees nothing there. On a real node (or
-  VM), `hostPID` is the kernel's namespace and all of it works.
+  node's `/proc`. Events reach their pod through the cgroup id, and k3sec
+  renumbers the process as the newest of its container with the same name: a
+  best guess when two such processes run at once. On a real node (or VM),
+  `hostPID` is the kernel's namespace and the PIDs are exact.
 - **tracefs** is mounted on the node at `/sys/kernel/tracing` by systemd and
   Talos (not by Talos in Docker, `talosctl cluster create`); the DaemonSet
   mounts it from there. Without it, exec events come from a raw tracepoint
