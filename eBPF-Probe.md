@@ -13,8 +13,8 @@ came from:
 | `privesc` | kprobe `commit_creds`, non-root callers only | critical | a non-root process whose effective uid is 0 right after (read from `/proc/<pid>/status`: the `struct cred` layout varies by kernel): a setuid-root binary, a setuid call. The old uid is in the payload |
 | `listen` | kprobe `inet_csk_listen_start` | info | a TCP socket starts listening (address and port from `struct sock_common`) |
 | `accept` | kretprobe `inet_csk_accept` | info | an inbound TCP connection, its peer and local port; only with `--kind accept` (a server accepts all day: coredns' health checks alone, one a second) |
-| `dns` | `cgroup_skb/egress` on the root cgroup | info | a DNS query (UDP 53), its name read from the packet; the same name from the same container is reported once per 5 minutes (see below). Kubernetes' search domains show as the queries they are (`example.org.cvss.svc.cluster.local`, then `example.org`). Needs `CAP_NET_ADMIN` (in the manifest) |
-| `udp` | same program | info | any other UDP datagram sent; only with `--kind udp` |
+| `dns` | `cgroup_skb/egress` on the root cgroup | info | a DNS query (UDP 53), its name read from the packet; the same name from the same container is reported once per 5 minutes (see below). Kubernetes' search-domain tries (`example.org.<ns>.svc.cluster.local`, `….svc.cluster.local`, `….cluster.local`) are folded into the name looked up (`example.org`), counted as its repeats; a service's own name (`redis.demo.svc.cluster.local`) stays as it is. Needs `CAP_NET_ADMIN` (in the manifest) |
+| `udp` | same program | info | any other UDP datagram sent, not a server's replies (from its port to a client's ephemeral one, ≥ 32768: CoreDNS answering); only with `--kind udp` |
 | `secret_read` | kprobe `do_sys_openat2`, read-only opens | warning | service account tokens, `/etc/shadow`, `/etc/kubernetes/`, kubelet PKI, `.ssh` / `.aws` / `.kube` / `.docker` / gcloud / Azure credentials of `root` and of `/home/*` users (in-kernel prefixes, `/home` narrowed in userspace). Kubernetes clients read their token too: lab background, 1 read in 40 s |
 
 ```bash
@@ -104,7 +104,7 @@ $ k3sec watch --ebpf
 2026-10-29T14:42:54.273818Z ERROR source failed: eBPF probe unavailable: this binary was built without eBPF support. Build on Linux with `--features ebpf`, and run as root (or with CAP_BPF+CAP_PERFMON). source="ebpf"
 ```
 
-Kernel requirements: Linux 6.x with BTF, or RHEL 9's 5.14 (RHCOS, OpenShift: every kind tested); root or `CAP_BPF` + `CAP_PERFMON`. DNS / UDP events carry their pod, not a process (no pid, uid or comm): which task helpers a `cgroup_skb` program may call depends on the kernel, so it calls none.
+Kernel requirements: Linux 6.x with BTF, or RHEL 9's 5.14 (RHCOS, OpenShift: every kind tested); root or `CAP_BPF` + `CAP_PERFMON`. DNS / UDP events carry their process where the kernel lets a `cgroup_skb` program call the task helpers (Linux 7.0 does); where it refuses one (RHEL 9's 5.14, Ubuntu's 6.8), the probe loads a variant without them and says so at start: the events then carry their pod only.
 
 ## Pod enrichment
 
@@ -151,6 +151,15 @@ go into `HOST_CGROUPS` and the kernel drops their next events itself (cgroup
 v2): 2 000 execs from a host shell give `host=7`, the container's next to
 them all reported. On a node that is itself a container (k3d, kind), the host
 beyond it is not in its cgroup tree and stays filtered in userspace.
+
+A program the kernel refuses (a verifier without the helper it calls, a
+function the kernel inlined) leaves its kinds out and the others running. The
+probe says so once, at load, and `serve` reports `ebpf` as `degraded` in its
+status with the same list:
+
+```text
+ERROR eBPF probe loaded WITHOUT dns/udp (program of this type cannot use helper bpf_get_current_pid_tgid#14): not monitored on this node
+```
 
 Scan requests for [YARA](YARA-Detection) are sent with `try_send`: a full scan
 queue drops the scan, never stalls capture.
